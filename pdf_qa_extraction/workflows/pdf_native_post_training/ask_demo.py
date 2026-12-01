@@ -234,16 +234,23 @@ def _print_answer(qid: str, all_arms: Dict[str, Dict[str, dict]], seed: int) -> 
 
 # ---------------------------------------------------------------- live(선택)
 
-def _ask_live(question: str, model: str) -> int:
+def _ask_live(question: str, model: str, host: Optional[str] = None) -> int:
     if not question:
         print("[ask --live] -q/--question 으로 질문을 주세요.", file=sys.stderr)
         return 2
     try:
+        from pdf_qa.local_presets import LoopbackOnlyError  # noqa: WPS433
         from pdf_qa.provenance import parse_pdf  # noqa: WPS433
         from .providers import LiveOllamaProvider
     except Exception as exc:  # noqa: BLE001
         print(f"[ask --live] 의존성 로드 실패: {exc}", file=sys.stderr)
         return 1
+
+    try:
+        provider = LiveOllamaProvider(model=model, host=host)
+    except LoopbackOnlyError as exc:
+        print(f"[ask --live] 보안 차단 (루프백 전용): {exc}", file=sys.stderr)
+        return 2
 
     texts: List[str] = []
     for name in ("finance_report_v1.pdf", "finance_report_v2.pdf"):
@@ -256,13 +263,146 @@ def _ask_live(question: str, model: str) -> int:
     print(f"❓ 질문   : {question}")
     print(f"🤖 모델   : Ollama {model} (로컬, 합성 PDF를 근거로)\n")
     try:
-        gen = LiveOllamaProvider(model=model).generate(question, document_text)
+        gen = provider.generate(question, document_text)
+    except LoopbackOnlyError as exc:
+        print(f"[ask --live] 보안 차단 (리다이렉트/비루프백): {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:  # noqa: BLE001 - 데몬 미기동 등
         print(f"[ask --live] Ollama 호출 실패: {exc}", file=sys.stderr)
         print("  → `ollama serve` 실행 후 `ollama pull " + model + "` 를 확인하세요.", file=sys.stderr)
         return 1
     print(f"✅ 답변   : {gen.answer}")
     print("\n(참고: live 경로는 벤치마크 점수화 대상이 아니며, 근거·기권 게이트는 오프라인 파이프라인이 담당합니다.)")
+    return 0
+
+
+# ---------------------------------------------------------------- --preset (로컬 Ollama/MLX 프리셋)
+
+def _ask_preset(
+    question: str,
+    preset_name: str,
+    *,
+    model_override: Optional[str] = None,
+    host_override: Optional[str] = None,
+    use_retrieval: bool = True,
+    compare_rag: bool = False,
+    max_new_tokens: int = 64,
+) -> int:
+    """로컬 Ollama 또는 Apple Silicon MLX 프리셋으로 질문(또는 closed-book vs BM25 RAG 비교)."""
+    from pdf_qa.local_presets import LoopbackOnlyError, resolve_local_preset
+    from pdf_qa.policy import DocumentPolicy, EgressBlocked, guard_provider_call
+    from workflows.pdf_native_post_training.benchmarks.pdf_native import run_arms as RA
+    from quantization.v2_pipeline import extract_answer
+    from .providers import LiveOllamaProvider, LocalMLXProvider, ProviderError
+
+    try:
+        preset_info = resolve_local_preset(
+            preset_name,
+            model_override=model_override,
+            host_override=host_override,
+        )
+    except (LoopbackOnlyError, ValueError) as exc:
+        print(f"[ask --preset] 프리셋/호스트 오류: {exc}", file=sys.stderr)
+        return 2
+
+    if not (question or "").strip():
+        print("[ask --preset] -q/--question 으로 질문을 주세요.", file=sys.stderr)
+        return 2
+
+    policy = DocumentPolicy(classification="restricted", raw_content_egress="denied")
+    try:
+        guard_provider_call(policy, preset_info["backend"])
+    except EgressBlocked as exc:
+        print(f"[ask --preset] 정책 차단: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        if preset_info["backend"] == "ollama":
+            provider = LiveOllamaProvider(
+                model=preset_info["model"],
+                host=preset_info["host"],
+            )
+        elif preset_info["backend"] == "mlx":
+            provider = LocalMLXProvider(
+                model=preset_info["model"],
+                max_tokens=int(max_new_tokens),
+            )
+        else:
+            print(f"[ask --preset] 지원하지 않는 백엔드: {preset_info['backend']}", file=sys.stderr)
+            return 2
+    except (LoopbackOnlyError, ValueError) as exc:
+        print(f"[ask --preset] 프로바이더 초기화 오류: {exc}", file=sys.stderr)
+        return 2
+
+    bar = "═" * 66
+    print(bar)
+    print(
+        f"🤖 로컬 프리셋 : {preset_info['preset_id']} "
+        f"({preset_info['backend']} · {preset_info['model']})"
+    )
+    print(f"❓ 질문        : {question}")
+
+    try:
+        if compare_rag:
+            context, retrieved = _retrieve_context(question, RA.RETRIEVAL_K)
+            raw_closed = provider.generate_with_context(
+                question,
+                "",
+                system=RA.EVAL_SYSTEM,
+                max_new_tokens=max_new_tokens,
+            )
+            raw_rag = provider.generate_with_context(
+                question,
+                context,
+                system=RA.EVAL_SYSTEM,
+                max_new_tokens=max_new_tokens,
+            )
+            ans_closed = extract_answer(raw_closed or "")
+            ans_rag = extract_answer(raw_rag or "")
+            print(bar)
+            print(f"🔒 Closed-book : {ans_closed or '(빈 응답)'}")
+            print(f"🔎 BM25 RAG    : {ans_rag or '(빈 응답)'}")
+            if retrieved:
+                cites = ", ".join(
+                    f"{eid}(p{pg})" if pg is not None else str(eid)
+                    for pg, eid in retrieved
+                )
+                print(f"📄 근거        : {cites}")
+        else:
+            context, retrieved = ("", [])
+            if use_retrieval:
+                context, retrieved = _retrieve_context(question, RA.RETRIEVAL_K)
+            raw = provider.generate_with_context(
+                question,
+                context,
+                system=RA.EVAL_SYSTEM,
+                max_new_tokens=max_new_tokens,
+            )
+            answer = extract_answer(raw or "")
+            print(
+                f"🔎 검색        : {'ON — 관련 문단 %d개 주입' % len(retrieved) if use_retrieval else 'OFF (closed-book)'}"
+            )
+            print(bar)
+            print(f"✅ 답변        : {answer or '(빈 응답)'}")
+            if use_retrieval and retrieved:
+                cites = ", ".join(
+                    f"{eid}(p{pg})" if pg is not None else str(eid)
+                    for pg, eid in retrieved
+                )
+                print(f"📄 근거        : {cites}")
+    except LoopbackOnlyError as exc:
+        print(f"[ask --preset] 보안 차단 (루프백 전용): {exc}", file=sys.stderr)
+        return 2
+    except (ProviderError, OSError, Exception) as exc:  # noqa: BLE001
+        print(f"[ask --preset] 로컬 추론 실패: {exc}", file=sys.stderr)
+        print(f"  → 로컬 백엔드 준비: {preset_info['setup_hint']}", file=sys.stderr)
+        return 1
+
+    print(bar)
+    print(
+        "\n(참고: local_unverified_hardware — 이 실행은 로컬 프리셋 추론이며 "
+        "커밋된 A100 3-seed 6-arm 벤치마크(historical_final/v1)와 별개입니다.)"
+    )
     return 0
 
 
@@ -377,16 +517,56 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="--hf 시 검색을 끄고 closed-book 로 추론")
     ap.add_argument("--max-new-tokens", type=int, default=64, help="--hf 생성 토큰 상한 (기본 64)")
     ap.add_argument("--live", action="store_true", help="로컬 Ollama로 임의 문장 실시간 답변")
-    ap.add_argument("--model", default="qwen2.5:7b-instruct", help="--live 시 Ollama 모델 태그")
+    ap.add_argument("--model", default=None, help="--live/--preset 시 모델 태그 오버라이드")
+    ap.add_argument("--preset", default=None,
+                    help="로컬 프리셋 (ollama-qwen3.5 | ollama-gemma4 | mlx-qwen3.5 | mlx-gemma4)")
+    ap.add_argument("--list-presets", dest="list_presets", action="store_true",
+                    help="사용 가능한 Ollama/MLX 로컬 프리셋 목록 출력")
+    ap.add_argument("--host", default=None,
+                    help="Ollama 루프백 URL (예: http://127.0.0.1:11434; 비루프백 차단)")
+    ap.add_argument("--compare-rag", dest="compare_rag", action="store_true",
+                    help="로컬 프리셋으로 closed-book vs BM25 RAG 나란히 비교")
     args = ap.parse_args(argv)
+
+    if args.list_presets:
+        from pdf_qa.local_presets import format_presets_table
+
+        print(format_presets_table())
+        return 0
 
     if args.hf:
         return _ask_hf(args.question or "", args.hf,
                        use_retrieval=not args.no_retrieval,
                        max_new_tokens=args.max_new_tokens)
 
+    if args.preset:
+        return _ask_preset(
+            args.question or "",
+            args.preset,
+            model_override=args.model,
+            host_override=args.host,
+            use_retrieval=not args.no_retrieval,
+            compare_rag=args.compare_rag,
+            max_new_tokens=args.max_new_tokens,
+        )
+
     if args.live:
-        return _ask_live(args.question or "", args.model)
+        return _ask_live(
+            args.question or "",
+            args.model or "qwen2.5:7b-instruct",
+            host=args.host,
+        )
+
+    if args.compare_rag:
+        return _ask_preset(
+            args.question or "",
+            "ollama-qwen3.5",
+            model_override=args.model,
+            host_override=args.host,
+            use_retrieval=True,
+            compare_rag=True,
+            max_new_tokens=args.max_new_tokens,
+        )
 
     catalog = _question_catalog(args.seed)
     if not catalog:

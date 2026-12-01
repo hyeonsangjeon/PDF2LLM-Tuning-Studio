@@ -1,24 +1,84 @@
 # PDF2LLM-Tuning-Studio
 
-PDF 문서에서 지식을 추출하고 대규모 언어 모델(LLM)을 효율적으로 파인튜닝하는 **Azure-first 멀티클라우드** 엔드투엔드 파이프라인입니다. 경량 CPU 컨테이너의 PDF 파싱과 최적화된 LLM 파인튜닝을 결합하여 문서 기반 질의응답 시스템을 구축합니다.
+**내 PDF로 로컬 RAG(BM25) vs SFT를 실측 비교하는 스튜디오**입니다.
+PDF 문서 → **근거 주소가 검증된 Q&A 데이터셋** → 정책/PII 게이트 → **BM25 RAG vs SFT 동일-계약 실측 비교**까지 한 파이프라인으로 재현합니다.
+**Apple Silicon MLX · 로컬 Ollama(`Qwen3.5` · `Gemma 4`)** 실행, **무GPU 소형 SFT(`cook-demo`)**, **CI 증거 검증 게이트**를 기본 제공합니다.
 
-기본 백엔드는 **Azure AI Foundry**(Azure OpenAI / Foundry Agent Service)와 **Azure Machine Learning**이며, **AWS Bedrock + SageMaker** 경로도 그대로 지원합니다. 하나의 공개 컨테이너 이미지(GHCR)를 두 클라우드가 함께 사용합니다.
+상류(upstream) PDF→Q&A 추출 엔진은 **로컬 Ollama · Azure AI Foundry(Azure OpenAI / Foundry Agent) · AWS Bedrock · OpenAI** 멀티 공급자를 지원하며, 하나의 공개 경량 컨테이너 이미지(GHCR)로 로컬·Azure ML·SageMaker 어디서든 실행할 수 있습니다.
 
 - 금융보안원 AI 개발 강의, 2025
 
-## 🎯 두 개의 공개 진입점 (Public entry points)
+## 🎯 핵심 진입점: 내 PDF로 로컬 RAG(BM25) vs SFT 실측 비교
 
-이 저장소에는 **서로 섞이지 않는 두 개의 재현 가능한 트랙**이 있습니다. 각 수치는 커밋된 JSON으로 역추적됩니다.
+원본 PDF에서 근거(페이지·요소·인용문)가 검증된 Q&A를 만들고, **Closed-book vs BM25 RAG vs SFT**를 같은 평가 계약으로 비교하는 본 저장소의 중심 워크플로입니다. 합성 한국어 금융 PDF와 결정적 재생 캐시가 포함돼 있어 **자격 증명·GPU·네트워크 없이** 바로 검증할 수 있습니다.
 
-> 📑 **증거 색인**: 모든 강한 수치·지원 주장은 [`docs/EVIDENCE.md`](pdf_qa_extraction/docs/EVIDENCE.md)에
-> 명령·raw artifact와 함께 등록되어 있고, `python scripts/build_evidence_index.py --check`(CI 게이트)가
-> README 숫자와 원본 JSON의 불일치를 실패시킵니다. 실행 전 기능은 `planned`로만 표기됩니다.
+```bash
+make install-workflow && make verify-demo          # 60초 오프라인 증명 → [verify-demo] PASS
+make ask                                           # A100 6-arm 실측 답 나란히 재생 (오프라인)
+make cook-demo && make ask-hf HF=runs/cook_demo    # GPU·토큰 없이 소형 SFT 가중치 학습 → 실시간 추론
+make local-presets                                 # Ollama / Apple Silicon MLX 프리셋 점검
+make local-compare PRESET=ollama-qwen3.5           # 로컬 RAG vs SFT 비교 (Apple Silicon: PRESET=mlx-gemma4)
+```
 
-### ① Quantization & Serving Experiment — *recorded hardware run (1× A100 80GB, 3 seeds)*
+### 📊 커밋된 A100 3-seed 6-arm 실측 요약 (`Qwen/Qwen3-8B`)
 
-KorQuAD 기반 **BF16 LoRA(A) / INT4 PTQ(B) / INT4 QAT(C)** 3-way 비교 + vLLM 서빙 벤치(배치 스윕 + 단일스트림
-지연). PyTorch 발표 코어. 관측 순서 **A ≳ C > B**(동등성 검정은 미수행 — [자세히](pdf_qa_extraction/quantization/README.md)).
+원본 아티팩트: [`historical_final/v1/summary.json`](pdf_qa_extraction/workflows/pdf_native_post_training/benchmarks/pdf_native/historical_final/v1/summary.json) (공공 동결 회귀 코퍼스, BM25 `k=4`, 3 seeds `42/43/44`):
 
+| 실험군 (`Qwen/Qwen3-8B`) | 구성 | EM | F1 (mean±std) | cite-span | size (GB) |
+|---|---|---|---|---|---|
+| `base_bf16` | Closed-book | `0.000` | `0.215` (`0.2146`) | `0.000` | — |
+| `sft_bf16` | Closed-book | `0.000` | `0.218` (`0.2176±0.0036`) | `0.000` | `15.27` |
+| `sft_int4_ptq` | Closed-book | `0.000` | `0.222` (`0.2222±0.0032`) | `0.000` | `5.77` |
+| `sft_int4_qat` | Closed-book | `0.000` | `0.215` (`0.2146±0.0`) | `0.000` | `5.77` |
+| `base_bf16_retrieval` | BM25 `k=4` | `0.000` | `0.333` (`0.3332`) | `0.452` | — |
+| **`sft_bf16_retrieval`** | **SFT + BM25 `k=4`** | **`0.226`** (`0.2258`) | **`0.444`** (`0.4442±0.0011`) | **`0.452`** | `15.27` |
+
+- **핵심 결론 (paired bootstrap 95% CI)**: **Closed-book SFT 단독 효과는 유의하지 않고**(`sft_vs_base_closed_book` ΔF1 `+0.008`, CI `[0.0, 0.024]`), **BM25 검색(RAG) 도입**(`retrieval_effect_on_base` ΔF1 `+0.119`, CI `[0.051, 0.198]`, 유의)과 **BM25 RAG + SFT 결합**(`sft_retrieval_vs_base_retrieval` ΔF1 `+0.112`, CI `[0.056, 0.180]`, 유의)에서 유의한 개선이 확인됩니다.
+- **재현 3-tier & 워크플로 가이드**: [`workflows/pdf_native_post_training/README.md`](pdf_qa_extraction/workflows/pdf_native_post_training/README.md)
+  (`ask` 0-설정 A100 재생 · `ask --hf` / `cook-demo` 실제 파인튜닝 가중치 로드·실시간 추론 · `make bench` GPU 재현 · `publish-hf` 업로드)
+- **기대 기준값 (합성 코퍼스 오프라인 게이트)**: `evidence_address_integrity` **1.0** · `policy_quarantined` **0** · `train_rows` **26** · replay EM/F1 **1.0** · 실행마다 동일한 재현 지문.
+- **주요 명령**: `make demo-replay`(오프라인) · `make demo-live-ollama`(로컬 Ollama) · `make demo-train-smoke`(CPU SFT 스모크) · `make ask`(질문→답) · `make ask-hf`(HF/로컬 가중치 실로드) · `make cook-demo`(무GPU 소형 SFT) · `make local-presets` · `make local-compare` · `make bench`(GPU 6-arm 재현) · `make publish-hf`(HF 업로드).
+
+### 🍎 Apple Silicon MLX & Ollama (`Qwen3.5` · `Gemma 4`) 로컬 프리셋
+
+클라우드 키·데이터센터 GPU 없이 로컬 머신에서 바로 RAG vs SFT 비교를 실행할 수 있는 4개 프리셋을 제공합니다:
+
+| 프리셋 | 백엔드 | 기본 모델 | 준비 사항 |
+|---|---|---|---|
+| `ollama-qwen3.5` | 로컬 Ollama HTTP | `qwen3.5:9b` | `ollama serve && ollama pull qwen3.5:9b` |
+| `ollama-gemma4` | 로컬 Ollama HTTP | `gemma4:e4b` | `ollama serve && ollama pull gemma4:e4b` |
+| `mlx-qwen3.5` | Apple Silicon MLX (on-device) | `mlx-community/Qwen3.5-4B-Instruct-4bit` | `pip install -e "pdf_qa_extraction[mlx]"` |
+| `mlx-gemma4` | Apple Silicon MLX (on-device) | `mlx-community/gemma-4-e4b-it-4bit` | `pip install -e "pdf_qa_extraction[mlx]"` |
+
+- **`cook-demo` 연동 & 내 PDF 질문**: `make cook-demo`로 GPU 없이 소형 SFT 가중치를 만든 뒤
+  `make local-compare PRESET=mlx-gemma4 ARGS="--sft-model runs/cook_demo"`로 RAG vs SFT를 로컬 비교할 수 있습니다.
+  내장 코퍼스 단일 질문 비교는 `pdf2llm ask --preset ollama-qwen3.5 --compare-rag -q "..."`,
+  사용자 PDF 비교는 `pdf2llm local-compare --preset ollama-qwen3.5 --pdf my_doc.pdf -q "..."`로 실행합니다.
+- **Loopback 전용 SSRF 차단**: Ollama 로컬 프리셋과 `--live` 경로는 `localhost` / `127.0.0.0/8` / `::1` 주소만 허용하고
+  HTTP 리다이렉트 및 프록시 우회를 차단해 의도치 않은 외부/사설망 egress를 방지합니다. `mlx`는 추론 시 네트워크 호출 없이 온디바이스로 동작합니다([`docs/TRUST_AND_DATA.md`](./docs/TRUST_AND_DATA.md)).
+- **A100 커밋 증거와의 엄격한 분리**: 로컬 MLX · Ollama · CPU `cook-demo` 비교 결과는 `runs/local_compare/`에
+  **`local_unverified_hardware`** 로 저장됩니다. 커밋된 A100 3-seed 6-arm 기준선(`historical_final/v1/`)과는 완전히 분리되며,
+  로컬 프리셋 실행 결과를 A100 실측치로 표기하거나 혼합하지 않습니다.
+
+### ✅ CI 증거 검증 게이트
+
+- [`.github/workflows/test.yml`](.github/workflows/test.yml)이 push/PR마다 **pytest**, `pdf2llm verify-demo`(근거 무결성 + EM/F1=1.0),
+  `pdf2llm scan-secrets`, `python scripts/build_evidence_index.py --check`(README 수치↔raw JSON 검증),
+  `python -m quantization.v2_report --check-historical`, `python scripts/check_asset_ledger.py --check`,
+  클린 venv wheel 설치·실행 검증(`scripts/verify_wheel_install.py`)을 자동 수행합니다.
+- 모든 강한 수치·지원 주장은 [`docs/EVIDENCE.md`](pdf_qa_extraction/docs/EVIDENCE.md)에 실행 명령과 raw JSON 포인터로 등록되어 있으며,
+  실행 전 기능은 `planned`로만 표기됩니다.
+
+### ↪️ INT4 양자화·vLLM 서빙 트랙 안내 (위임: `tune-shrink-serve`)
+
+활성 **INT4 PTQ/QAT(TorchAO) 및 vLLM 서빙 벤치마크** 개발은 전용 저장소
+**[`hyeonsangjeon/tune-shrink-serve`](https://github.com/hyeonsangjeon/tune-shrink-serve)** 로 이관·위임되었습니다.
+이 저장소의 [`pdf_qa_extraction/quantization/`](pdf_qa_extraction/quantization/README.md) 디렉터리는
+**동결된 KorQuAD 3-way A100 참조 아카이브**(BF16 LoRA A · INT4 PTQ B · INT4 QAT C, 1× A100 80GB, 3 seeds)로 보존되며,
+CI 게이트(`python -m quantization.v2_report --check-historical`, `python scripts/build_evidence_index.py --check`)가
+원시 JSON과 파생 표의 정합성을 계속 검증합니다.
+
+- 가이드·세부 해석: [`quantization/README.md`](pdf_qa_extraction/quantization/README.md) (관측 순서 **A ≳ C > B**, 동등성 검정 미수행)
 - 코드: [`quantization/config.yaml`](pdf_qa_extraction/quantization/config.yaml) ·
   [`v2_pipeline.py`](pdf_qa_extraction/quantization/v2_pipeline.py) ·
   [`v2_run.py`](pdf_qa_extraction/quantization/v2_run.py) ·
@@ -27,35 +87,12 @@ KorQuAD 기반 **BF16 LoRA(A) / INT4 PTQ(B) / INT4 QAT(C)** 3-way 비교 + vLLM 
 - 결과(수치 원본): [`results/three_way_table.json`](pdf_qa_extraction/quantization/results/three_way_table.json)
   (EM/F1/ppl mean±std) · [`results/vllm_throughput.json`](pdf_qa_extraction/quantization/results/vllm_throughput.json)
   (배치 스윕 + TTFT/e2e p50·p99 + clean VRAM)
-- 핵심 수치(→ JSON 재추적): A_bf16 F1 **94.83 ± 0.19** · C_int4_qat F1 **94.82 ± 0.11** · B_int4_ptq F1
+- 참조 수치(→ JSON 재추적): A_bf16 F1 **94.83 ± 0.19** · C_int4_qat F1 **94.82 ± 0.11** · B_int4_ptq F1
   **94.19 ± 0.23**; clean 가중치 VRAM bf16 **15.27 GiB** vs int4 **6.05 GiB**(2.65× 절감). TTFT는 오프라인
   `max_tokens=1` 벽시계 **proxy**(온라인 streaming TTFT 아님).
 
-### ② PDF-native Post-training Workflow — *offline-reproducible (deterministic); CI 게이트 추가됨*
-
-원본 PDF → **근거 주소가 검증된** Q&A 데이터셋 → 정책/PII 게이트 → SFT → 평가로 이어지는 신규 독립 워크플로.
-**자격 증명·GPU·네트워크 없이** 합성 한국어 금융 PDF로 전체 파이프라인을 결정적으로 재현합니다.
-
-```bash
-make install-workflow && make verify-demo      # 60초 오프라인 증명 → [verify-demo] PASS
-make ask                                        # 질문하면 실제 A100 학습 모델의 답이 "짠!" (오프라인)
-make ask-hf HF=your-name/pdf2llm-sft-qwen3-8b Q="2024년 연간 매출액은?"  # 파인튜닝 가중치를 실제 로드해 실시간 추론
-make cook-demo && make ask-hf HF=runs/cook_demo  # GPU·토큰 없이 진짜 소형 모델을 굽고 그 가중치로 추론
-```
-
-- **따라 하기(클론→학습→질문 3단계)** 와 `make ask`(실제 A100 6-arm 답 오프라인 재생)로
-  "입력 → 학습 → 실험 문장 넣으면 짠!"을 GPU 없이 바로 체험 — 가이드의 🎬 섹션 참고.
-- **재현 3-tier**: `ask`(0-설정 재생) · `ask --hf`(HF/로컬 **파인튜닝 가중치 실로드→실시간 추론**, GPU 없으면 `make cook-demo` 로 진짜 소형 가중치 생성) · `make bench`(내 GPU 처음부터) —
-  "목업/JSON 아냐?"에 대한 정직한 구분과 HF 업로드(`publish-hf`) recipe는 가이드의 🔬 섹션 참고.
-- 워크플로 가이드: [`workflows/pdf_native_post_training/README.md`](pdf_qa_extraction/workflows/pdf_native_post_training/README.md)
-  (따라 하기 3단계 · 60초 proof · Good/Not-a-good fit · replay/live/smoke · 기대 출력 · 요구사항 · troubleshooting · cleanup)
-- 실행: `make demo-replay`(오프라인) · `make demo-live-ollama`(로컬 Ollama) · `make demo-train-smoke`(CPU SFT 스모크) · `make ask`(질문→답) · `make ask-hf`(HF 가중치 실로드) · `make cook-demo`(CPU 실파인튜닝) · `make bench`(처음부터 재현) · `make publish-hf`(HF 업로드)
-- 기대 기준값(합성 코퍼스): evidence_address_integrity **1.0** · policy_quarantined **0** · train_rows **26** ·
-  replay EM/F1 **1.0** · 실행마다 동일한 재현 지문.
-- 신뢰 게이트: [`.github/workflows/test.yml`](.github/workflows/test.yml)(pytest + `verify-demo` + secret 스캔 +
-  wheel 설치). 로컬에서 전 항목 green이며, GitHub Actions에서의 첫 실행 전까지 "CI green" 배지는 주장하지 않습니다.
-
-> 두 트랙은 **다른 데이터셋·다른 벤치마크**입니다(KorQuAD vs 합성 PDF 코퍼스). 수치를 서로 비교하지 마세요.
+> ⚠️ **교차 비교 금지**: KorQuAD 양자화 트랙(`quantization/`)과 PDF-native RAG vs SFT 트랙(`workflows/pdf_native_post_training/`)은
+> **다른 데이터셋·다른 벤치마크**입니다(KorQuAD vs 합성 금융 PDF 코퍼스). 두 트랙의 수치를 서로 비교하지 마세요.
 
 ## 📚 주요 기능
 
@@ -104,9 +141,10 @@ make cook-demo && make ask-hf HF=runs/cook_demo  # GPU·토큰 없이 진짜 소
 ```
 PDF2LLM-Tuning-Studio/
 ├── .github/workflows/
+│   ├── test.yml             # CI 게이트 (pytest · verify-demo · scan-secrets · 증거/원장 검증 · wheel)
 │   └── build-and-push.yml   # GHCR 컨테이너 자동 빌드/푸시 (공개 이미지)
 │
-├── azure/                   # ☁️ Azure ML + AI Foundry 자산 (Azure-first)
+├── azure/                   # ☁️ Azure ML + AI Foundry 상류 추출/컴퓨트 자산
 │   ├── azureml_job.yml               # Azure ML Command Job 스펙
 │   ├── azureml_pdf_qa_extraction.ipynb   # Azure ML 배치 잡 제출 데모
 │   ├── foundry_agent_quickstart.ipynb    # Foundry Agent Service 데모
@@ -116,15 +154,22 @@ PDF2LLM-Tuning-Studio/
 │   ├── images/              # 다이어그램 및 이미지
 │   └── utils/               # iam.py(AWS) · ssm.py(AWS) · keyvault.py(Azure)
 │
-├── pdf_qa_extraction/       # PDF 처리 및 Q&A 추출 모듈
+├── pdf_qa_extraction/       # PDF 추출 · RAG vs SFT 워크플로 · 참조 양자화 모듈
 │   ├── pdf_qa/              # ⭐ 클라우드 무관 코어 패키지
 │   │   ├── config.py · parsing.py · prompts.py · extract.py · pipeline.py · device.py
 │   │   ├── api.py           # 🟢 한 줄 함수 API (extract_qa)
+│   │   ├── local_presets.py # 🍎 Ollama / Apple Silicon MLX 로컬 프리셋 + loopback SSRF 가드
 │   │   ├── layout.py        # 📊 정렬된 레이아웃 + 차트↔문맥 연결
 │   │   ├── manifest.py      # 실행 매니페스트 + 도표 연결 요약
 │   │   ├── settings.py · settings.yaml   # 🗒️ 환경변수 원장 (.env 생성/검증)
 │   │   ├── personas.yaml    # 🎭 페르소나 원장 (YAML, PERSONA_FILE로 외부 지정 가능)
-│   │   └── providers/       # azure_foundry · openai · bedrock · ollama (+ base 팩토리)
+│   │   └── providers/       # ollama · azure_foundry · openai · bedrock (+ base 팩토리)
+│   ├── workflows/
+│   │   └── pdf_native_post_training/ # 🎯 핵심 트랙: PDF-native RAG(BM25) vs SFT 실측 비교
+│   │       ├── ask_demo.py · cook_demo.py · publish_hf.py
+│   │       ├── local_compare.py   # Ollama / Apple Silicon MLX 로컬 RAG vs SFT 비교 러너
+│   │       └── benchmarks/pdf_native/historical_final/v1/   # 커밋된 A100 3-seed 6-arm 결과
+│   ├── quantization/        # ↪️ 동결된 KorQuAD 3-way A100 참조 (활성 개발: tune-shrink-serve)
 │   ├── webapp/              # 🖥️ 로컬 데모 웹앱 (FastAPI, in-process 파이프라인)
 │   │   ├── app.py           # /api/{personas,device,providers,settings,extract,download}
 │   │   └── static/index.html    # 싱글 페이지 UI (GPU/CPU 배지, 페르소나, 차트 연결·다운로드)
@@ -265,25 +310,25 @@ docker run --rm -p 8000:8000 --env-file .env \
 
 Unsloth와 LoRA 어댑터로 메모리 효율적 파인튜닝을 수행합니다. `fine_tuning/03_train_unsloth_model.ipynb`에서 진행하며, Azure ML Compute 또는 AWS/온프레미스 GPU 어디서든 동작합니다. 자세한 내용은 [LLM 파인튜닝 가이드](./fine_tuning/README.md)를 참조하세요.
 
-## 🔀 공급자 전환 (멀티클라우드)
+## 🔀 공급자 전환 (상류 PDF→Q&A 추출 엔진)
 
 | 목표 | `LLM_PROVIDER` | 추가 설정 |
 |---|---|---|
-| Azure OpenAI (기본) | `azure` | `AZURE_MODE=openai`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` |
+| 로컬 Ollama (자격 증명 불필요) | `ollama` | `OLLAMA_MODEL`, `OLLAMA_BASE_URL` (선택 `OLLAMA_VISION_MODEL`) |
+| Azure OpenAI | `azure` | `AZURE_MODE=openai`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT` |
 | Azure AI Foundry Agent | `azure` | `AZURE_MODE=agent`, `AZURE_AI_PROJECT_ENDPOINT`, `AZURE_AI_AGENT_MODEL` |
 | OpenAI 직접 | `openai` | `OPENAI_API_KEY` |
 | AWS Bedrock | `bedrock` | AWS 자격증명 / SageMaker 실행 역할, `MODEL_ID` |
 
 ## 💡 기술 스택
 
-- **Q&A 생성 (기본)**: Azure AI Foundry — Azure OpenAI · Foundry Agent Service
-- **오케스트레이션 (기본)**: Azure Machine Learning (Command Job)
-- **Q&A 생성 (also)**: Amazon Bedrock Claude, OpenAI(GPT-4o 등)
-- **오케스트레이션 (also)**: Amazon SageMaker Processing
+- **RAG vs SFT 비교 · 로컬 추론**: BM25 검색, `transformers` / PyTorch, Apple Silicon **MLX**(`mlx-lm`), **Ollama**(`Qwen3.5` · `Gemma 4`)
+- **상류 Q&A 생성 (멀티 공급자)**: 로컬 Ollama, Azure AI Foundry(Azure OpenAI · Foundry Agent Service), Amazon Bedrock Claude, OpenAI(GPT-4o 등)
+- **클라우드 오케스트레이션 (선택)**: Azure Machine Learning (Command Job), Amazon SageMaker Processing
 - **컨테이너/레지스트리**: Docker, GitHub Container Registry(GHCR, 공개)
-- **PDF 추출**: Unstructured, CUDA
+- **PDF 추출**: Unstructured, PyMuPDF, CUDA
 - **모델 파인튜닝**: Unsloth, PyTorch, LoRA
-- **지원 모델**: Llama, Mistral, Gemma, Qwen 등 오픈소스 LLM
+- **지원 모델**: Qwen(Qwen3 / Qwen3.5), Gemma(Gemma 4), Llama, Mistral 등 오픈소스 LLM
 
 ## 📊 성능 및 요구사항
 

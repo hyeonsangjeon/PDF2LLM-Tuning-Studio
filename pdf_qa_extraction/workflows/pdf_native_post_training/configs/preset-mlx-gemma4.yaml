@@ -1,0 +1,22 @@
+# Local comparison preset: Gemma 4 E4B 4-bit via Apple Silicon MLX (macOS arm64 only).
+# Requires: `pip install -e "pdf_qa_extraction[mlx]"`
+# NOT exercised by CI; separate from the committed A100 historical_final/v1 benchmark.
+name: preset-mlx-gemma4
+preset: mlx-gemma4
+backend: mlx
+provider: mlx
+mode: local_compare
+family: Gemma 4
+model: mlx-community/gemma-4-e4b-it-4bit
+policy: restricted_local_only
+evidence_tier: local_unverified_hardware
+is_a100_historical_evidence: false
+platform: macos-arm64
+setup_hint: 'pip install -e "pdf_qa_extraction[mlx]"'
+
+retriever:
+  kind: bm25
+  k: 4
+
+eval:
+  max_new_tokens: 64

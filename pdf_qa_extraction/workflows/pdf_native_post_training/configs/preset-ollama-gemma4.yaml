@@ -1,0 +1,22 @@
+# Local comparison preset: Gemma 4 E4B via local loopback Ollama daemon.
+# Requires: `ollama serve && ollama pull gemma4:e4b`
+# NOT exercised by CI; separate from the committed A100 historical_final/v1 benchmark.
+name: preset-ollama-gemma4
+preset: ollama-gemma4
+backend: ollama
+provider: ollama
+mode: local_compare
+family: Gemma 4
+model: gemma4:e4b
+host: http://127.0.0.1:11434
+policy: restricted_local_only
+evidence_tier: local_unverified_hardware
+is_a100_historical_evidence: false
+setup_hint: "ollama serve && ollama pull gemma4:e4b"
+
+retriever:
+  kind: bm25
+  k: 4
+
+eval:
+  max_new_tokens: 64

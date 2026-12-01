@@ -19,12 +19,17 @@ service. Run it on a machine (or container/VM) you control.
 |---|---|
 | Web app **`preview`** mode (`/api/extract`, `mode=preview`) | **None.** The PDF is partitioned locally; no LLM or network call. Works fully offline. |
 | Web app **`full`** mode | Calls the **selected provider**: `azure` / `openai` / `bedrock` → **cloud egress** using *your* credentials/endpoints; `ollama` → **local**, no cloud. |
+| Local comparison presets (`pdf2llm local-compare`, `pdf2llm ask --preset` / `--live`) | **Local only.** Ollama endpoints enforce **loopback-only URL validation** (`localhost`, `127.0.0.0/8`, `::1`) and **disable HTTP redirects** to prevent SSRF or unintended egress. The `mlx` backend runs strictly **on-device** (no inference HTTP calls; initial model weights follow the HF Hub rules below). |
 | CLI / quantization / workflows | Download models & datasets from the Hugging Face Hub **at run time** (see §6 for offline). Provider generation follows the same provider rules as above. |
 
 Provider credentials are read from the environment / `.env`. The settings
 endpoint reports only whether a variable **is set** — **secret values are never
 returned** to the UI. For restricted or unknown documents the intended contract
 is **zero cloud calls**; preview mode enforces this by never invoking a provider.
+Likewise, the local Ollama/MLX comparison presets (`pdf2llm local-compare`,
+`pdf2llm ask --preset` / `--live`) reject non-loopback Ollama base URLs and
+refuse HTTP redirects so local benchmark runs cannot be redirected to remote or
+private-network hosts.
 
 ## 3. Upload handling (web app)
 
@@ -93,6 +98,7 @@ Web‑app **preview** mode requires no network at all.
 
 - Reject wrong‑type / oversize / empty uploads; bound upload memory.
 - No cloud call in `preview` mode or for restricted/unknown documents.
+- Loopback-only URL validation (`localhost` / `127.0.0.0/8` / `::1`) with HTTP redirects disabled for local Ollama presets (`pdf2llm local-compare`, `pdf2llm ask --preset` / `--live`), and strictly on-device execution for `mlx`.
 - Keep secret **values** out of the settings endpoint and out of logs.
 - Baseline PII gate on training export; secret/PII shape scan in CI.
 - Per‑request temp isolation with guaranteed cleanup.
