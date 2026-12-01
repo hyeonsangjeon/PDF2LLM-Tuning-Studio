@@ -1,0 +1,22 @@
+# Local comparison preset: Qwen3.5 4B 4-bit via Apple Silicon MLX (macOS arm64 only).
+# Requires: `pip install -e "pdf_qa_extraction[mlx]"`
+# NOT exercised by CI; separate from the committed A100 historical_final/v1 benchmark.
+name: preset-mlx-qwen35
+preset: mlx-qwen3.5
+backend: mlx
+provider: mlx
+mode: local_compare
+family: Qwen3.5
+model: mlx-community/Qwen3.5-4B-Instruct-4bit
+policy: restricted_local_only
+evidence_tier: local_unverified_hardware
+is_a100_historical_evidence: false
+platform: macos-arm64
+setup_hint: 'pip install -e "pdf_qa_extraction[mlx]"'
+
+retriever:
+  kind: bm25
+  k: 4
+
+eval:
+  max_new_tokens: 64

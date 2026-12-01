@@ -4,8 +4,10 @@
 공개 저장소를 클론한 사람이 **자격 증명·GPU·네트워크 없이** 전체 파이프라인을 재현할 수 있도록,
 합성 한국어 금융 PDF와 **결정적(replay) 생성 캐시**를 함께 제공합니다.
 
-> 이 워크플로는 기존 [`quantization/`](../../quantization/) 트랙(KorQuAD BF16/PTQ/QAT + vLLM 서빙)을 대체하지
-> 않습니다. 상류(PDF→dataset→SFT→eval)를 담당하고, 양자화·서빙은 **선택적 하류 단계**로 재사용합니다.
+> **트랙 역할 분리**: 활성 INT4 양자화(PTQ/QAT) 및 vLLM 서빙 벤치마크 개발은
+> [`hyeonsangjeon/tune-shrink-serve`](https://github.com/hyeonsangjeon/tune-shrink-serve)로 위임되었으며,
+> 이 저장소의 [`quantization/`](../../quantization/) 디렉터리는 동결된 KorQuAD A100 참조 아카이브 및
+> 선택적 하류 헬퍼로 보존됩니다. 본 워크플로는 상류(PDF → 근거 검증 Q&A → BM25 RAG vs SFT 실측 비교)를 담당합니다.
 
 ---
 
@@ -173,6 +175,54 @@ make bench ARGS="--keep-artifacts --push-to-hub your-name/pdf2llm-sft-qwen3-8b"
 > **정직한 참고 (왜 Tier 1이 '녹음 재생'인가):** 최초 A100 정주행의 8B 파인튜닝 체크포인트는 **저장소에 보관돼 있지 않습니다**
 > (VM 반납 + 디스크 절약을 위해 seed별 산출물을 삭제). 그래서 0-설정 경로는 그때의 **실제 출력**을 재생하고,
 > 파라미터를 실제 로드하는 Tier 2를 쓰려면 위 recipe로 **한 번 학습→업로드**하면 됩니다(1회성). 8B 로딩은 GPU(또는 넉넉한 RAM)를 권장합니다.
+
+---
+
+## 🍎 Apple Silicon MLX & Ollama (`Qwen3.5` · `Gemma 4`) 로컬 프리셋 및 RAG vs SFT 비교 (`local-compare`)
+
+클라우드 API 키나 데이터센터 GPU 없이, 로컬 머신(Ollama) 또는 Apple Silicon Mac(MLX)에서 **`Qwen3.5` · `Gemma 4`** 프리셋으로
+Closed-book vs BM25 RAG(및 로컬 SFT 가중치)를 같은 평가 계약으로 직접 비교할 수 있습니다.
+
+### 로컬 프리셋 목록
+
+| 프리셋 | 백엔드 | 기본 모델 | 권장 환경 | 준비 사항 |
+|---|---|---|---|---|
+| `ollama-qwen3.5` | Ollama (로컬 HTTP) | `qwen3.5:9b` | CPU / GPU / Apple Silicon | `ollama serve && ollama pull qwen3.5:9b` |
+| `ollama-gemma4` | Ollama (로컬 HTTP) | `gemma4:e4b` | CPU / GPU / Apple Silicon | `ollama serve && ollama pull gemma4:e4b` |
+| `mlx-qwen3.5` | Apple Silicon MLX (`mlx-lm`, on-device) | `mlx-community/Qwen3.5-4B-Instruct-4bit` | Apple Silicon Mac | `pip install -e "pdf_qa_extraction[mlx]"` (선택 extra) |
+| `mlx-gemma4` | Apple Silicon MLX (`mlx-lm`, on-device) | `mlx-community/gemma-4-e4b-it-4bit` | Apple Silicon Mac | `pip install -e "pdf_qa_extraction[mlx]"` (선택 extra) |
+
+> 등록된 프리셋 목록, 기본 모델 태그, 지원 플랫폼 안내 및 준비 명령은 `make local-presets`로 확인할 수 있습니다.
+
+### 실행 명령
+
+```bash
+# 1) 등록된 로컬 프리셋·기본 모델 ID·준비 안내 확인
+make local-presets
+
+# 2) 내장 코퍼스 단일 질문에 대해 closed-book vs BM25 RAG 나란히 비교
+pdf2llm ask --preset ollama-qwen3.5 --compare-rag -q "2024년 연간 매출액은 얼마입니까?"
+
+# 3) 내 PDF 파일로 직접 closed-book vs BM25 RAG 비교
+pdf2llm local-compare --preset ollama-qwen3.5 --pdf my_doc.pdf -q "문서의 핵심 수치는 얼마입니까?"
+
+# 4) 로컬 RAG vs SFT 비교 실행 전 dry-run 점검 (모델 호출 없이 구성 확인)
+make local-compare PRESET=ollama-qwen3.5 ARGS="--dry-run"
+
+# 5) Apple Silicon MLX(Gemma 4) + CPU에서 구운 SFT 가중치(runs/cook_demo) 동시 비교
+pip install -e "pdf_qa_extraction[mlx]"   # 최초 1회 (Apple Silicon 선택 extra)
+make cook-demo
+make local-compare PRESET=mlx-gemma4 ARGS="--sft-model runs/cook_demo"
+```
+
+### 보안 경계(SSRF 차단) 및 A100 기준선과의 엄격한 분리
+
+- **Loopback 전용 SSRF 방어**: Ollama 프리셋 및 `--live` 경로는 `localhost` / `127.0.0.0/8` / `::1`(예: `http://127.0.0.1:11434`)만
+  허용하며 HTTP 리다이렉트를 비활성화해 원격·사설망으로의 의도치 않은 egress를 차단합니다. `mlx` 백엔드는 추론 시 네트워크 호출 없이
+  온디바이스로만 동작합니다(상세: [`docs/TRUST_AND_DATA.md`](../../../docs/TRUST_AND_DATA.md)).
+- **커밋된 A100 증거와의 분리**: `local-compare` 결과는 항상 `runs/local_compare/` 아래에 기록되며 하드웨어 상태가
+  **`local_unverified_hardware`** 로 라벨됩니다. 커밋된 A100 3-seed 6-arm 기준선([`historical_final/v1/`](benchmarks/pdf_native/historical_final/v1))을
+  덮어쓰지 않으며, 로컬 프리셋 실측 수치를 A100 측정 결과와 섞거나 동일선상에서 주장하지 않습니다.
 
 ---
 

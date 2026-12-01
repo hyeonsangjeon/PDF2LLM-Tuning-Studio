@@ -156,3 +156,94 @@ def test_launcher_forwards_hf_flags():
     assert args.hf == "n/r"
     assert args.no_retrieval is True
     assert args.max_new_tokens == 8
+
+
+# ---------------------------------------------------------------- --preset / --compare-rag / SSRF 가드
+
+def test_list_presets_prints_all_four_and_exits_zero(capsys):
+    rc = ask_demo.main(["--list-presets"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    for preset_id in ("ollama-qwen3.5", "ollama-gemma4", "mlx-qwen3.5", "mlx-gemma4"):
+        assert preset_id in out
+
+
+def test_preset_ollama_compare_rag_prints_closed_and_rag(monkeypatch, capsys):
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    from workflows.pdf_native_post_training import providers
+
+    captured = {}
+
+    class _FakeOllama:
+        def __init__(self, model, host=None, **kwargs):
+            captured["model"] = model
+            captured["host"] = host
+
+        def generate_with_context(self, question, context, *, system=None, max_new_tokens=64):
+            if (context or "").strip():
+                return "1,250억 원입니다."
+            return "문서에서 확인할 수 없습니다."
+
+    monkeypatch.setattr(providers, "LiveOllamaProvider", _FakeOllama)
+
+    rc = ask_demo.main(
+        ["--preset", "ollama-qwen3.5", "--compare-rag", "-q", "2024년 연간 매출액은?"]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert captured == {"model": "qwen3.5:9b", "host": "http://127.0.0.1:11434"}
+    assert "Closed-book" in out
+    assert "BM25 RAG" in out
+    assert "문서에서 확인할 수 없습니다" in out
+    assert "1,250억 원" in out
+
+
+def test_preset_mlx_gemma4_prints_answer(monkeypatch, capsys):
+    from workflows.pdf_native_post_training import providers
+
+    captured = {}
+
+    class _FakeMLX:
+        def __init__(self, model, max_tokens=64, **kwargs):
+            captured["model"] = model
+            captured["max_tokens"] = max_tokens
+
+        def generate_with_context(self, question, context, *, system=None, max_new_tokens=64):
+            assert (context or "").strip()
+            return "1,250억 원입니다."
+
+    monkeypatch.setattr(providers, "LocalMLXProvider", _FakeMLX)
+
+    rc = ask_demo.main(["--preset", "mlx-gemma4", "-q", "2024년 연간 매출액은?"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert captured["model"] == "mlx-community/gemma-4-e4b-it-4bit"
+    assert "mlx-gemma4" in out
+    assert "1,250억 원" in out
+
+
+def test_preset_rejects_external_host_ssrf(capsys):
+    rc = ask_demo.main(
+        ["--preset", "ollama-qwen3.5", "--host", "http://example.com:11434", "-q", "매출"]
+    )
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.strip()
+
+
+def test_live_rejects_external_host_ssrf(capsys):
+    rc = ask_demo.main(
+        ["--live", "--host", "http://example.com:11434", "-q", "매출"]
+    )
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.strip()
+
+
+def test_preset_without_question_exits_2(monkeypatch, capsys):
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    rc = ask_demo.main(["--preset", "ollama-qwen3.5"])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert err.strip()
+

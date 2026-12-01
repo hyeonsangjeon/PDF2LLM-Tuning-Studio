@@ -48,6 +48,10 @@ openai = [
 ollama = [
     "langchain-ollama>=0.2",
 ]
+# Apple Silicon MLX local inference presets (optional, macOS arm64 only)
+mlx = [
+    "mlx-lm>=0.20; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 # PDF-native post-training workflow (fixture build + run bundle + evidence)
 workflow = [
     "reportlab>=4.0",

@@ -1,5 +1,11 @@
 # quantization/ — 양자화 트랙 (BF16 LoRA A → INT4 PTQ B → INT4 QAT C, **3-way · v2 전면 개편**)
 
+> **안내 (트랙 위임)**: 활성 INT4 PTQ/QAT(TorchAO) 및 vLLM 서빙 벤치마크 개발은 전용 저장소
+> **[`hyeonsangjeon/tune-shrink-serve`](https://github.com/hyeonsangjeon/tune-shrink-serve)** 로 이관·위임되었습니다.
+> 이 디렉터리는 동결된 KorQuAD 3-way A100 참조 아카이브로 보존되며, CI 게이트(`python -m quantization.v2_report --check-historical`,
+> `python scripts/build_evidence_index.py --check`)가 커밋된 수치·테이블 정합성을 계속 검증합니다.
+> 본 저장소(`PDF2LLM-Tuning-Studio`)의 핵심 초점은 PDF-native RAG(BM25) vs SFT 실측 비교 워크플로([`workflows/pdf_native_post_training/`](../workflows/pdf_native_post_training/README.md))입니다.
+
 발표(Serve Track: **LoRA → INT4 PTQ/QAT → vLLM**)용 **3-way 양자화 비교**.
 PDF 추출·페르소나·스코어러와 **무관한 독립 트랙**으로, 표준 데이터셋 **KorQuAD**(`KorQuAD/squad_kor_v1`,
 런타임 다운로드·미커밋)만 사용한다.

@@ -12,7 +12,16 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 # Providers that keep raw content on the local machine.
-LOCAL_PROVIDERS = {"ollama", "replay", "recorded_replay", "local", "none"}
+LOCAL_PROVIDERS = {
+    "ollama",
+    "mlx",
+    "local_mlx",
+    "local_ollama",
+    "replay",
+    "recorded_replay",
+    "local",
+    "none",
+}
 # Providers that transmit raw content to an external service.
 CLOUD_PROVIDERS = {"azure", "openai", "aws", "bedrock", "anthropic", "gemini", "vertex"}
 

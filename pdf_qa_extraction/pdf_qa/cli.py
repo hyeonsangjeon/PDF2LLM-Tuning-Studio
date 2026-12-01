@@ -10,6 +10,7 @@ Subcommands:
     pdf2llm demo-replay | demo-live-ollama | demo-train-smoke
     pdf2llm verify-demo                # run the replay demo and assert integrity
     pdf2llm ask [-q "질문"]            # replay the real A100 answers for a question
+    pdf2llm local-compare              # compare local Ollama/MLX presets (closed-book vs BM25 RAG vs SFT)
     pdf2llm build-fixture              # regenerate the synthetic demo fixture
     pdf2llm parse <file.pdf>           # parse a PDF into provenance elements
     pdf2llm scan-secrets [paths...]    # run the secret/PII scanner
@@ -113,6 +114,45 @@ def _cmd_ask(args) -> int:
         cmd += ["--live"]
     if args.model:
         cmd += ["--model", args.model]
+    if getattr(args, "preset", None):
+        cmd += ["--preset", args.preset]
+    if getattr(args, "list_presets", False):
+        cmd += ["--list-presets"]
+    if getattr(args, "host", None):
+        cmd += ["--host", args.host]
+    if getattr(args, "compare_rag", False):
+        cmd += ["--compare-rag"]
+    return subprocess.call(cmd, cwd=_PKG_ROOT, env=_subenv())
+
+
+def _cmd_local_compare(args) -> int:
+    # Delegated to the workflow via subprocess (core never imports workflows).
+    cmd = [sys.executable, "-m", "workflows.pdf_native_post_training.local_compare"]
+    if getattr(args, "list_presets", False):
+        cmd += ["--list-presets"]
+    if getattr(args, "preset", None):
+        cmd += ["--preset", args.preset]
+    if getattr(args, "model", None):
+        cmd += ["--model", args.model]
+    if getattr(args, "host", None):
+        cmd += ["--host", args.host]
+    if getattr(args, "sft_model", None):
+        sft = args.sft_model
+        if os.path.exists(sft):
+            sft = os.path.abspath(sft)
+        cmd += ["--sft-model", sft]
+    if getattr(args, "pdf", None):
+        cmd += ["--pdf", os.path.abspath(args.pdf)]
+    for q in (getattr(args, "question", None) or []):
+        cmd += ["--question", q]
+    if getattr(args, "out_dir", None):
+        cmd += ["--out-dir", os.path.abspath(args.out_dir)]
+    if getattr(args, "limit", None) is not None:
+        cmd += ["--limit", str(args.limit)]
+    if getattr(args, "max_new_tokens", None) is not None:
+        cmd += ["--max-new-tokens", str(args.max_new_tokens)]
+    if getattr(args, "dry_run", False):
+        cmd += ["--dry-run"]
     return subprocess.call(cmd, cwd=_PKG_ROOT, env=_subenv())
 
 
@@ -208,8 +248,41 @@ def build_parser() -> argparse.ArgumentParser:
     ak.add_argument("--max-new-tokens", dest="max_new_tokens", type=int, default=64,
                     help="--hf 생성 토큰 상한 (기본 64)")
     ak.add_argument("--live", action="store_true", help="로컬 Ollama로 임의 문장 실시간 답변")
-    ak.add_argument("--model", default="qwen2.5:7b-instruct", help="--live 시 Ollama 모델 태그")
+    ak.add_argument("--model", default=None, help="--live/--preset 시 모델 태그 오버라이드")
+    ak.add_argument("--preset", default=None,
+                    help="로컬 프리셋 (ollama-qwen3.5 | ollama-gemma4 | mlx-qwen3.5 | mlx-gemma4)")
+    ak.add_argument("--list-presets", dest="list_presets", action="store_true",
+                    help="사용 가능한 Ollama/MLX 로컬 프리셋 목록")
+    ak.add_argument("--host", default=None,
+                    help="Ollama 루프백 URL (예: http://127.0.0.1:11434; 비루프백 차단)")
+    ak.add_argument("--compare-rag", dest="compare_rag", action="store_true",
+                    help="로컬 프리셋으로 closed-book vs BM25 RAG 나란히 비교")
     ak.set_defaults(func=_cmd_ask)
+
+    lc = sub.add_parser(
+        "local-compare",
+        help="로컬 Ollama/MLX 프리셋으로 closed-book vs BM25 RAG vs SFT 비교",
+    )
+    lc.add_argument("--preset", default="ollama-qwen3.5",
+                    help="로컬 프리셋 (기본 ollama-qwen3.5)")
+    lc.add_argument("--list-presets", dest="list_presets", action="store_true",
+                    help="사용 가능한 Ollama/MLX 로컬 프리셋 목록")
+    lc.add_argument("--model", default=None, help="프리셋 모델 태그 오버라이드")
+    lc.add_argument("--host", default=None,
+                    help="Ollama 루프백 URL (예: http://127.0.0.1:11434; 비루프백 차단)")
+    lc.add_argument("--sft-model", dest="sft_model", default=None,
+                    help="비교할 SFT 모델 경로 또는 HF repo id")
+    lc.add_argument("--pdf", default=None, help="비교에 사용할 PDF 파일 경로")
+    lc.add_argument("-q", "--question", action="append", default=None,
+                    help="비교할 질문 (여러 번 지정 가능)")
+    lc.add_argument("--out-dir", dest="out_dir", default=None,
+                    help="비교 결과 출력 디렉터리")
+    lc.add_argument("--limit", type=int, default=None, help="평가 질문 수 상한")
+    lc.add_argument("--max-new-tokens", dest="max_new_tokens", type=int, default=None,
+                    help="생성 토큰 상한")
+    lc.add_argument("--dry-run", dest="dry_run", action="store_true",
+                    help="추론 없이 설정·질문·프리셋 구성만 검증")
+    lc.set_defaults(func=_cmd_local_compare)
 
     ck = sub.add_parser("cook-demo",
                         help="GPU 없이 소형 chat 모델을 실제 SFT 파인튜닝 → ask --hf 로 로드")

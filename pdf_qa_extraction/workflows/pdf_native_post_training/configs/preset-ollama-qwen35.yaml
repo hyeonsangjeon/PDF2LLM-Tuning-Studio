@@ -1,0 +1,22 @@
+# Local comparison preset: Qwen3.5 9B via local loopback Ollama daemon.
+# Requires: `ollama serve && ollama pull qwen3.5:9b`
+# NOT exercised by CI; separate from the committed A100 historical_final/v1 benchmark.
+name: preset-ollama-qwen35
+preset: ollama-qwen3.5
+backend: ollama
+provider: ollama
+mode: local_compare
+family: Qwen3.5
+model: qwen3.5:9b
+host: http://127.0.0.1:11434
+policy: restricted_local_only
+evidence_tier: local_unverified_hardware
+is_a100_historical_evidence: false
+setup_hint: "ollama serve && ollama pull qwen3.5:9b"
+
+retriever:
+  kind: bm25
+  k: 4
+
+eval:
+  max_new_tokens: 64
